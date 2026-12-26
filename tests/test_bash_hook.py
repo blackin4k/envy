@@ -1199,6 +1199,188 @@ echo "ALL_BASH_SUBSHELL_TESTS_PASSED"
         self.assertEqual(res.returncode, 0, f"Failed: {res.stderr.decode('utf-8')}\nstdout: {res.stdout.decode('utf-8')}")
         self.assertIn("ALL_BASH_SUBSHELL_TESTS_PASSED", res.stdout.decode("utf-8"))
 
+    @unittest.skipUnless(is_wsl_available(), "WSL Bash is required for this test")
+    def test_wsl_bash_virtualenv_prompt_prefix_lifecycle(self):
+        """Verify prompt prefixing on activation, updating on switch, restoration on exit,
+        custom prompt preservation, repeated switching, manual activation, and cleanup in WSL Bash.
+        """
+        wsl = shutil.which("wsl.exe") or shutil.which("wsl") or "bash"
+        repo_wsl_path = "/mnt/c/Users/fasiu/envy"
+
+        script = r"""
+set -e
+TEST_DIR=$(mktemp -d /tmp/envy_bash_prompt_test_XXXXXX)
+trap 'rm -rf "$TEST_DIR"' EXIT
+
+PROJ_A="$TEST_DIR/proj_a"
+PROJ_B="$TEST_DIR/proj_b"
+PROJ_FAIL="$TEST_DIR/proj_fail"
+NO_VENV="$TEST_DIR/no_venv"
+
+mkdir -p "$PROJ_A/.venv/bin" "$PROJ_B/venv/bin" "$PROJ_FAIL/.venv/bin" "$NO_VENV"
+
+make_activate() {
+    local venv_dir="$1"
+    local bin_dir="$venv_dir/bin"
+    cat << 'EOF' > "$bin_dir/activate"
+deactivate () {
+    if [ -n "${_OLD_VIRTUAL_PATH:-}" ] ; then
+        PATH="${_OLD_VIRTUAL_PATH}"
+        export PATH
+        unset _OLD_VIRTUAL_PATH
+    fi
+    if [ -n "${_OLD_VIRTUAL_PYTHONHOME:-}" ] ; then
+        PYTHONHOME="${_OLD_VIRTUAL_PYTHONHOME}"
+        export PYTHONHOME
+        unset _OLD_VIRTUAL_PYTHONHOME
+    fi
+    if [ -n "${_OLD_VIRTUAL_PS1:-}" ] ; then
+        PS1="${_OLD_VIRTUAL_PS1}"
+        export PS1
+        unset _OLD_VIRTUAL_PS1
+    fi
+    unset VIRTUAL_ENV
+    unset VIRTUAL_ENV_PROMPT
+    if [ ! "${1-}" = "nondestructive" ] ; then
+        unset -f deactivate
+    fi
+}
+deactivate nondestructive
+VIRTUAL_ENV="__VENV_DIR__"
+export VIRTUAL_ENV
+_OLD_VIRTUAL_PATH="$PATH"
+PATH="__BIN_DIR__:$PATH"
+export PATH
+if [ -z "${VIRTUAL_ENV_DISABLE_PROMPT:-}" ] ; then
+    _OLD_VIRTUAL_PS1="${PS1:-}"
+    PS1="(`basename \"$VIRTUAL_ENV\"`) ${PS1:-}"
+    export PS1
+    VIRTUAL_ENV_PROMPT="(`basename \"$VIRTUAL_ENV\"`) "
+    export VIRTUAL_ENV_PROMPT
+fi
+EOF
+    sed -i "s|__VENV_DIR__|$venv_dir|g" "$bin_dir/activate"
+    sed -i "s|__BIN_DIR__|$bin_dir|g" "$bin_dir/activate"
+    ln -s /usr/bin/python3 "$bin_dir/python"
+}
+
+make_activate "$PROJ_A/.venv"
+make_activate "$PROJ_B/venv"
+
+cat << 'EOF' > "$PROJ_FAIL/.venv/bin/activate"
+PS1="(broken) ${PS1}"
+return 1 2>/dev/null || exit 1
+EOF
+ln -s /usr/bin/python3 "$PROJ_FAIL/.venv/bin/python"
+
+cat << 'EOF' > "$TEST_DIR/envy_shim"
+#!/bin/bash
+exec /usr/bin/python3 -m envy.cli "$@"
+EOF
+chmod +x "$TEST_DIR/envy_shim"
+
+export PYTHONPATH="__REPO_PATH__/src"
+export ENVY_BIN="$TEST_DIR/envy_shim"
+eval "$($ENVY_BIN init bash)"
+
+# 1. Custom baseline prompt preservation
+PS1="CUSTOM_PS1> "
+cd "$NO_VENV"
+__envy_hook >/dev/null
+if [[ "$PS1" != "CUSTOM_PS1> " ]]; then
+    echo "Baseline prompt not preserved in no_venv: got '$PS1'" >&2
+    exit 1
+fi
+
+# 2. Activation displays standard prompt prefix (.venv)
+cd "$PROJ_A"
+__envy_hook >/dev/null
+if [[ "$PS1" != "(.venv) CUSTOM_PS1> " ]]; then
+    echo "Expected '(.venv) CUSTOM_PS1> ' in proj_a, got '$PS1'" >&2
+    exit 1
+fi
+
+# Repeated prompt does not duplicate prefix
+__envy_hook >/dev/null
+if [[ "$PS1" != "(.venv) CUSTOM_PS1> " ]]; then
+    echo "Repeated prompt duplicated prefix in proj_a: got '$PS1'" >&2
+    exit 1
+fi
+
+# 3. Switching between environments updates prefix to newly activated environment
+cd "$PROJ_B"
+__envy_hook >/dev/null
+if [[ "$PS1" != "(venv) CUSTOM_PS1> " ]]; then
+    echo "Expected '(venv) CUSTOM_PS1> ' in proj_b, got '$PS1'" >&2
+    exit 1
+fi
+
+# 4. Repeated initialization does not duplicate prompt prefix
+eval "$($ENVY_BIN init bash)"
+__envy_hook >/dev/null
+if [[ "$PS1" != "(venv) CUSTOM_PS1> " ]]; then
+    echo "Re-sourcing hook duplicated prefix in proj_b: got '$PS1'" >&2
+    exit 1
+fi
+
+# 5. Switching back updates prefix correctly
+cd "$PROJ_A"
+__envy_hook >/dev/null
+if [[ "$PS1" != "(.venv) CUSTOM_PS1> " ]]; then
+    echo "Switch back to proj_a failed: got '$PS1'" >&2
+    exit 1
+fi
+
+# 6. Leaving all managed environments restores exact original prompt
+cd "$NO_VENV"
+__envy_hook >/dev/null
+if [[ "$PS1" != "CUSTOM_PS1> " ]]; then
+    echo "Prompt not restored after leaving managed environments: got '$PS1'" >&2
+    exit 1
+fi
+
+# 7. Does not interfere with manually activated environments
+export VIRTUAL_ENV="/mock/manual"
+cd "$PROJ_A"
+__envy_hook >/dev/null
+if [[ "$PS1" != "CUSTOM_PS1> " ]]; then
+    echo "Interfered with manual activation prompt: got '$PS1'" >&2
+    exit 1
+fi
+unset VIRTUAL_ENV
+
+# 8. Activation failure rollback restores original prompt cleanly
+cd "$NO_VENV"
+__envy_hook >/dev/null
+cd "$PROJ_FAIL"
+__envy_hook >/dev/null 2>&1 || true
+if [[ "$PS1" != "CUSTOM_PS1> " ]]; then
+    echo "Activation failure failed to restore prompt cleanly: got '$PS1'" >&2
+    exit 1
+fi
+
+# 9. Fallback restoration when deactivate function is missing or broken
+cd "$PROJ_A"
+__envy_hook >/dev/null
+if [[ "$PS1" != "(.venv) CUSTOM_PS1> " ]]; then
+    echo "Re-activation in proj_a failed: got '$PS1'" >&2
+    exit 1
+fi
+unset -f deactivate
+cd "$NO_VENV"
+__envy_hook >/dev/null
+if [[ "$PS1" != "CUSTOM_PS1> " ]]; then
+    echo "Fallback restoration failed when deactivate was missing: got '$PS1'" >&2
+    exit 1
+fi
+
+echo "ALL_BASH_PROMPT_PREFIX_TESTS_PASSED"
+""".replace("__REPO_PATH__", repo_wsl_path).replace("\r\n", "\n")
+
+        res = subprocess.run([wsl, "bash"], input=script.encode("utf-8"), capture_output=True)
+        self.assertEqual(res.returncode, 0, f"Failed: {res.stderr.decode('utf-8')}\nstdout: {res.stdout.decode('utf-8')}")
+        self.assertIn("ALL_BASH_PROMPT_PREFIX_TESTS_PASSED", res.stdout.decode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

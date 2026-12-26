@@ -295,16 +295,35 @@ function global:prompt {
         [string]$oldPrompt
     }
 
+    $prefix = ""
+    if ($global:ENVY_MANAGED_VENV -and -not $env:VIRTUAL_ENV_DISABLE_PROMPT) {
+        $venvName = if ($env:VIRTUAL_ENV_PROMPT) {
+            $env:VIRTUAL_ENV_PROMPT
+        } else {
+            Split-Path -Path $global:ENVY_MANAGED_VENV -Leaf
+        }
+        if ($venvName -match '^\(.*\)$') {
+            $prefix = "$venvName "
+        } else {
+            $prefix = "($venvName) "
+        }
+    }
+
     if ($notifs.Count -gt 0) {
         $notifStr = ($notifs -join "`n")
         if ($promptStr) {
-            return "$notifStr`n$promptStr"
+            return "$notifStr`n$prefix$promptStr"
+        } elseif ($prefix) {
+            return "$notifStr`n$prefix"
         } else {
             return $notifStr
         }
     }
 
-    return $promptStr
+    if ($promptStr) {
+        return "$prefix$promptStr"
+    }
+    return $prefix
 }
 """
 

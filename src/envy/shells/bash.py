@@ -9,7 +9,7 @@ BASH_HOOK_TEMPLATE = r"""# Envy Bash Integration
 
 if [[ -z "${__ENVY_HOOKED:-}" ]]; then
     __ENVY_HOOKED=1
-    export -n __ENVY_HOOKED ENVY_MANAGED_VENV ENVY_DEACTIVATED_DIR ENVY_FAILED_DIR __ENVY_PREV_PATH __ENVY_SAVED_DEACTIVATE_DEF 2>/dev/null || true
+    export -n __ENVY_HOOKED ENVY_MANAGED_VENV ENVY_DEACTIVATED_DIR ENVY_FAILED_DIR __ENVY_PREV_PATH __ENVY_PREV_PS1 __ENVY_SAVED_DEACTIVATE_DEF 2>/dev/null || true
 
     # Preserve valid existing Envy ownership state if active and matching
     if [[ -z "${ENVY_MANAGED_VENV:-}" || \
@@ -19,11 +19,13 @@ if [[ -z "${__ENVY_HOOKED:-}" ]]; then
           ! -f "${ENVY_MANAGED_VENV}/bin/activate" ]]; then
         ENVY_MANAGED_VENV=""
         __ENVY_PREV_PATH=""
+        __ENVY_PREV_PS1=""
         __ENVY_SAVED_DEACTIVATE_DEF=""
     fi
 
     ENVY_DEACTIVATED_DIR=""
     ENVY_FAILED_DIR=""
+    __ENVY_PREV_PS1=""
     __envy_oldpwd=""
 
     __envy_bin() {
@@ -59,10 +61,20 @@ if [[ -z "${__ENVY_HOOKED:-}" ]]; then
                 \builtin unset _OLD_VIRTUAL_PYTHONHOME
             fi
 
+            if [[ -n "${_OLD_VIRTUAL_PS1:-}" ]]; then
+                PS1="${_OLD_VIRTUAL_PS1}"
+                export PS1
+                \builtin unset _OLD_VIRTUAL_PS1
+            elif [[ -n "${__ENVY_PREV_PS1:-}" ]]; then
+                PS1="${__ENVY_PREV_PS1}"
+                export PS1
+            fi
+
             \builtin unset VIRTUAL_ENV
             \builtin unset VIRTUAL_ENV_PROMPT
             \builtin unset _OLD_VIRTUAL_PS1
             \builtin unset __ENVY_PREV_PATH
+            __ENVY_PREV_PS1=""
 
             # Restore pre-existing deactivate function if there was one; otherwise ensure cleanup
             if [[ -n "${__ENVY_SAVED_DEACTIVATE_DEF:-}" ]]; then
@@ -94,6 +106,8 @@ if [[ -z "${__ENVY_HOOKED:-}" ]]; then
         if [[ -n "${ENVY_MANAGED_VENV:-}" && -z "${VIRTUAL_ENV:-}" ]]; then
             ENVY_DEACTIVATED_DIR="${dir}"
             ENVY_MANAGED_VENV=""
+            __ENVY_PREV_PATH=""
+            __ENVY_PREV_PS1=""
             if [[ -n "${__ENVY_SAVED_DEACTIVATE_DEF:-}" ]]; then
                 \builtin eval "${__ENVY_SAVED_DEACTIVATE_DEF}" 2>/dev/null || true
                 __ENVY_SAVED_DEACTIVATE_DEF=""
@@ -154,13 +168,11 @@ if [[ -z "${__ENVY_HOOKED:-}" ]]; then
                     \builtin local _pre_venv="${VIRTUAL_ENV:-}"
                     \builtin local _pre_prompt="${VIRTUAL_ENV_PROMPT:-}"
                     \builtin local _pre_pyhome="${PYTHONHOME:-}"
+                    \builtin local _pre_ps1="${PS1:-}"
                     \builtin local _pre_deactivate_def=""
                     if \builtin type -t deactivate >/dev/null 2>&1; then
                         _pre_deactivate_def="$(\builtin declare -f deactivate 2>/dev/null)"
                     fi
-
-                    \builtin local prev_disable_prompt="${VIRTUAL_ENV_DISABLE_PROMPT:-}"
-                    export VIRTUAL_ENV_DISABLE_PROMPT=1
 
                     \builtin local act_ok=0
                     if . "${activate_script}"; then
@@ -169,15 +181,10 @@ if [[ -z "${__ENVY_HOOKED:-}" ]]; then
                         fi
                     fi
 
-                    if [[ -z "${prev_disable_prompt}" ]]; then
-                        \builtin unset VIRTUAL_ENV_DISABLE_PROMPT
-                    else
-                        export VIRTUAL_ENV_DISABLE_PROMPT="${prev_disable_prompt}"
-                    fi
-
                     if [[ ${act_ok} -eq 1 ]]; then
                         ENVY_MANAGED_VENV="${VIRTUAL_ENV:-${resolved}}"
                         __ENVY_PREV_PATH="${_pre_path}"
+                        __ENVY_PREV_PS1="${_pre_ps1}"
                         __ENVY_SAVED_DEACTIVATE_DEF="${_pre_deactivate_def}"
                         ENVY_FAILED_DIR=""
                         \builtin echo "envy: venv loaded"
@@ -206,6 +213,10 @@ if [[ -z "${__ENVY_HOOKED:-}" ]]; then
                         \builtin unset _OLD_VIRTUAL_PYTHONHOME
                         \builtin unset _OLD_VIRTUAL_PS1
                         \builtin unset __ENVY_PREV_PATH
+
+                        PS1="${_pre_ps1}"
+                        export PS1
+                        __ENVY_PREV_PS1=""
 
                         # Restore pre-existing deactivate function if there was one; otherwise ensure cleanup
                         if [[ -n "${_pre_deactivate_def}" ]]; then

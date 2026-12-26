@@ -91,27 +91,27 @@ Set-Location '{no_venv}'
 $n0 = Capture-PromptOutput {{ prompt }}
 if ($n0 -ne 'PS>') {{ throw "Expected baseline prompt in no_venv, got: $n0" }}
 
-# 2. First activation in projA -> prompt output includes 'envy: venv loaded'
+# 2. First activation in projA -> prompt output includes 'envy: venv loaded' and venv prefix
 Set-Location '{proj_a}'
 $n1 = Capture-PromptOutput {{ prompt }}
 if (-not $n1.StartsWith("envy: venv loaded")) {{
     throw "Expected 'envy: venv loaded' prefix, got: $n1"
 }}
-if (-not $n1.EndsWith("PS>")) {{
-    throw "Expected prompt to preserve chained 'PS>', got: $n1"
+if (-not $n1.EndsWith("(.venv) PS>")) {{
+    throw "Expected prompt to preserve chained '(.venv) PS>', got: $n1"
 }}
 
-# 3. Repeated prompt in projA -> no notification (returns exact baseline prompt)
+# 3. Repeated prompt in projA -> no notification (returns exact baseline prompt with prefix)
 $n2 = Capture-PromptOutput {{ prompt }}
-if ($n2 -ne 'PS>') {{
-    throw "Expected baseline prompt on repeated prompt, got: $n2"
+if ($n2 -ne '(.venv) PS>') {{
+    throw "Expected '(.venv) PS>' on repeated prompt, got: $n2"
 }}
 
 # 4. Switching directly from projA to projB -> prints 'envy: venv unloaded' then 'envy: venv loaded'
 Set-Location '{proj_b}'
 $n3 = (Capture-PromptOutput {{ prompt }}) -split "`r?`n"
-if ($n3.Length -lt 3 -or $n3[0] -ne 'envy: venv unloaded' -or $n3[1] -ne 'envy: venv loaded' -or $n3[2] -ne 'PS>') {{
-    throw "Expected unload and load followed by PS> on project switch, got: $($n3 -join ' | ')"
+if ($n3.Length -lt 3 -or $n3[0] -ne 'envy: venv unloaded' -or $n3[1] -ne 'envy: venv loaded' -or $n3[2] -ne '(.venv) PS>') {{
+    throw "Expected unload and load followed by (.venv) PS> on project switch, got: $($n3 -join ' | ')"
 }}
 
 # 5. Leaving projB to no_venv -> prints 'envy: venv unloaded' followed by PS>
@@ -1090,7 +1090,7 @@ $pOutRepeat = (prompt)
 if ($pOutRepeat -like "*envy: venv loaded*") {{
     throw "Spurious notification on repeat prompt after re-sourcing: $pOutRepeat"
 }}
-if ($pOutRepeat -ne "PROMPT_LINE1`nPROMPT_LINE2`nPS> ") {{
+if ($pOutRepeat -ne "(.venv) PROMPT_LINE1`nPROMPT_LINE2`nPS> ") {{
     throw "Duplicate prompt output detected after re-sourcing! Got: '$pOutRepeat'"
 }}
 
@@ -1168,6 +1168,191 @@ Write-Output "ALL_POWERSHELL_STAGE_C_TESTS_PASSED"
 
             self.assertEqual(res.returncode, 0, f"Stage C test failed with stderr: {res.stderr}\nstdout: {res.stdout}")
             self.assertIn("ALL_POWERSHELL_STAGE_C_TESTS_PASSED", res.stdout)
+
+    @unittest.skipUnless(sys.platform == "win32", "PowerShell tests require Windows")
+    def test_powershell_virtualenv_prompt_prefix_lifecycle(self):
+        """Verify prompt prefixing on activation, updating on switch, restoration on exit,
+        custom prompt preservation, repeated switching, manual activation, and cleanup in PowerShell.
+        """
+        pwsh = shutil.which("powershell.exe") or "powershell.exe"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir).resolve()
+            proj_a = base / "proj_a"
+            proj_b = base / "proj_b"
+            proj_fail = base / "proj_fail"
+            no_venv = base / "no_venv"
+
+            proj_a.mkdir()
+            proj_b.mkdir()
+            proj_fail.mkdir()
+            no_venv.mkdir()
+
+            scripts_a = proj_a / ".venv" / "Scripts"
+            scripts_b = proj_b / "venv" / "Scripts"
+            scripts_fail = proj_fail / ".venv" / "Scripts"
+
+            scripts_a.mkdir(parents=True)
+            scripts_b.mkdir(parents=True)
+            scripts_fail.mkdir(parents=True)
+
+            dummy_pe = make_dummy_pe()
+            (scripts_a / "python.exe").write_bytes(dummy_pe)
+            (scripts_b / "python.exe").write_bytes(dummy_pe)
+            (scripts_fail / "python.exe").write_bytes(dummy_pe)
+
+            activate_template = """
+function global:deactivate ([switch]$NonDestructive) {
+    if (Test-Path Function:_OLD_VIRTUAL_PROMPT) {
+        Copy-Item -Path Function:_OLD_VIRTUAL_PROMPT -Destination Function:prompt
+        Remove-Item -Path Function:_OLD_VIRTUAL_PROMPT
+    }
+    if (Test-Path Env:_OLD_VIRTUAL_PATH) {
+        $Env:PATH = $Env:_OLD_VIRTUAL_PATH
+        Remove-Item Env:_OLD_VIRTUAL_PATH
+    }
+    Remove-Item env:VIRTUAL_ENV -ErrorAction SilentlyContinue
+    Remove-Item env:VIRTUAL_ENV_PROMPT -ErrorAction SilentlyContinue
+    if (-not $NonDestructive) {
+        Remove-Item -Path function:deactivate
+    }
+}
+deactivate -nondestructive
+$env:VIRTUAL_ENV = "__VENV_DIR__"
+$env:VIRTUAL_ENV_PROMPT = "__PROMPT_NAME__"
+$Env:_OLD_VIRTUAL_PATH = $Env:PATH
+$Env:PATH = "__BIN_DIR__;$Env:PATH"
+"""
+            (scripts_a / "Activate.ps1").write_text(
+                activate_template.replace("__VENV_DIR__", str(proj_a / ".venv"))
+                .replace("__PROMPT_NAME__", ".venv")
+                .replace("__BIN_DIR__", str(scripts_a)),
+                encoding="utf-8",
+            )
+            (scripts_b / "Activate.ps1").write_text(
+                activate_template.replace("__VENV_DIR__", str(proj_b / "venv"))
+                .replace("__PROMPT_NAME__", "venv")
+                .replace("__BIN_DIR__", str(scripts_b)),
+                encoding="utf-8",
+            )
+
+            # Broken activate that fails halfway through
+            (scripts_fail / "Activate.ps1").write_text(
+                "throw 'broken activate script'",
+                encoding="utf-8",
+            )
+
+            sibling_envy = Path(sys.executable).parent / "envy.exe"
+            envy_bin = str(sibling_envy) if sibling_envy.is_file() else "envy"
+
+            hook_code = get_powershell_hook(envy_bin=envy_bin)
+            hook_file = base / "envy_hook.ps1"
+            hook_file.write_text(hook_code, encoding="utf-8")
+
+            test_script = f"""
+$ErrorActionPreference = 'Stop'
+
+# Define custom prompt returning a string
+function global:prompt {{ 'MY_CUSTOM_PS> ' }}
+
+. '{hook_file}'
+
+function Capture-PromptOutput([scriptblock]$action) {{
+    $out = & $action
+    if ($out -is [System.Array]) {{
+        $out = $out -join "`n"
+    }}
+    return ([string]$out).Trim()
+}}
+
+# 1. Custom baseline prompt preservation in no_venv
+Set-Location '{no_venv}'
+$p0 = Capture-PromptOutput {{ prompt }}
+if ($p0 -ne 'MY_CUSTOM_PS>') {{
+    throw "Expected baseline prompt in no_venv, got: $p0"
+}}
+
+# 2. Activation displays standard prompt prefix (.venv)
+Set-Location '{proj_a}'
+$p1 = Capture-PromptOutput {{ prompt }}
+if (-not $p1.EndsWith("(.venv) MY_CUSTOM_PS>")) {{
+    throw "Expected '(.venv) MY_CUSTOM_PS>' in proj_a, got: $p1"
+}}
+
+# Repeated prompt retains prefix and does not duplicate
+$p1_rep = Capture-PromptOutput {{ prompt }}
+if ($p1_rep -ne '(.venv) MY_CUSTOM_PS>') {{
+    throw "Repeated prompt duplicated or lost prefix: $p1_rep"
+}}
+
+# 3. Switching between environments updates prefix to newly activated environment
+Set-Location '{proj_b}'
+$p2 = (Capture-PromptOutput {{ prompt }}) -split "`r?`n"
+if ($p2[-1] -ne '(venv) MY_CUSTOM_PS>') {{
+    throw "Expected '(venv) MY_CUSTOM_PS>' in proj_b, got: $($p2 -join ' | ')"
+}}
+
+# 4. Repeated initialization does not duplicate prompt prefix
+for ($i = 0; $i -lt 5; $i++) {{
+    . '{hook_file}'
+}}
+$p2_resourced = Capture-PromptOutput {{ prompt }}
+if ($p2_resourced -ne '(venv) MY_CUSTOM_PS>') {{
+    throw "Re-sourcing hook duplicated prefix in proj_b: got: '$p2_resourced'"
+}}
+
+# 5. Switching back to proj_a updates prefix correctly
+Set-Location '{proj_a}'
+$p3 = (Capture-PromptOutput {{ prompt }}) -split "`r?`n"
+if ($p3[-1] -ne '(.venv) MY_CUSTOM_PS>') {{
+    throw "Switch back to proj_a failed: got: $($p3 -join ' | ')"
+}}
+
+# 6. Leaving all managed environments restores exact original prompt
+Set-Location '{no_venv}'
+$p4 = (Capture-PromptOutput {{ prompt }}) -split "`r?`n"
+if ($p4[-1] -ne 'MY_CUSTOM_PS>') {{
+    throw "Prompt not restored after leaving managed environments: got: $($p4 -join ' | ')"
+}}
+
+# 7. Does not interfere with manually activated environments
+$env:VIRTUAL_ENV = 'C:\\mock\\manual'
+Set-Location '{proj_a}'
+$p5 = Capture-PromptOutput {{ prompt }}
+if ($p5 -ne 'MY_CUSTOM_PS>') {{
+    throw "Interfered with manually activated environment: got: $p5"
+}}
+Remove-Item env:VIRTUAL_ENV
+
+# 8. Activation failure rollback restores prompt cleanly without prefix
+Set-Location '{no_venv}'
+$null = prompt
+Set-Location '{proj_fail}'
+$p6 = (prompt 2>$null)
+if ($p6 -like "*(.venv)*") {{
+    throw "Failed activation left venv prefix in prompt: $p6"
+}}
+
+# 9. Respects user VIRTUAL_ENV_DISABLE_PROMPT=1
+$env:VIRTUAL_ENV_DISABLE_PROMPT = 1
+Set-Location '{proj_a}'
+$p7 = (Capture-PromptOutput {{ prompt }}) -split "`r?`n"
+if ($p7[-1] -ne 'MY_CUSTOM_PS>') {{
+    throw "Expected VIRTUAL_ENV_DISABLE_PROMPT to suppress prefix, got: $($p7 -join ' | ')"
+}}
+Remove-Item env:VIRTUAL_ENV_DISABLE_PROMPT
+
+Write-Output "ALL_POWERSHELL_PROMPT_PREFIX_TESTS_PASSED"
+"""
+            test_file = base / "run_prompt_prefix_test.ps1"
+            test_file.write_text(test_script, encoding="utf-8")
+
+            res = subprocess.run(
+                [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(test_file)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"PS failed with stderr: {res.stderr}\nstdout: {res.stdout}")
+            self.assertIn("ALL_POWERSHELL_PROMPT_PREFIX_TESTS_PASSED", res.stdout)
 
 
 if __name__ == "__main__":
