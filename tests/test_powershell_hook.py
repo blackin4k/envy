@@ -1,6 +1,7 @@
 """Integration and edge-case tests for PowerShell hook."""
 
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,25 @@ import unittest
 
 from envy.shells.powershell import get_powershell_hook
 from tests.test_resolver import make_dummy_pe
+
+
+def _powershell_test_env() -> dict[str, str]:
+    """Return an isolated environment for PowerShell subprocess tests.
+
+    Clears any venv active in the parent runner (so Envy's manual-activation
+    guard doesn't skip the tests) and unsets PYTHONUTF8/PYTHONIOENCODING so
+    Windows default console encoding behavior is exercised.
+    """
+    env = os.environ.copy()
+    for key in (
+        "VIRTUAL_ENV",
+        "VIRTUAL_ENV_PROMPT",
+        "VIRTUAL_ENV_DISABLE_PROMPT",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+    ):
+        env.pop(key, None)
+    return env
 
 
 class TestPowerShellHook(unittest.TestCase):
@@ -139,6 +159,9 @@ Write-Output "ALL_POWERSHELL_NOTIFICATION_TESTS_PASSED"
                 [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(test_file)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_powershell_test_env(),
             )
 
             self.assertEqual(res.returncode, 0, f"PS failed with stderr: {res.stderr}\nstdout: {res.stdout}")
@@ -314,6 +337,9 @@ Write-Output "ALL_POWERSHELL_LIFECYCLE_TESTS_PASSED"
                 [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(test_file)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_powershell_test_env(),
             )
 
             self.assertEqual(res.returncode, 0, f"PS failed with stderr: {res.stderr}\nstdout: {res.stdout}")
@@ -471,6 +497,9 @@ Write-Output "ALL_EDGE_CASE_TESTS_PASSED"
                 [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(edge_test_file)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_powershell_test_env(),
             )
 
             self.assertEqual(res.returncode, 0, f"Edge tests failed with stderr: {res.stderr}\nstdout: {res.stdout}")
@@ -691,6 +720,9 @@ Write-Output "ALL_POWERSHELL_DIAGNOSTIC_VISIBILITY_TESTS_PASSED"
                 [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(diag_test_file)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_powershell_test_env(),
             )
 
             self.assertEqual(res.returncode, 0, f"Diag test failed with stderr: {res.stderr}\nstdout: {res.stdout}")
@@ -794,7 +826,7 @@ if ($global:ENVY_MANAGED_VENV) {{
 if ($env:PATH -ne $origPath) {{
     throw "PATH was not rolled back to original after activation failure!`nNow: $env:PATH`nOrig: $origPath"
 }}
-if (Get-Command deactivate -ErrorAction SilentlyContinue) {{
+if (Get-Command deactivate -CommandType Function -ErrorAction SilentlyContinue) {{
     throw "deactivate function was left behind after activation failure"
 }}
 
@@ -1015,6 +1047,9 @@ Write-Output "ALL_POWERSHELL_LIFECYCLE_RELIABILITY_TESTS_PASSED"
                 [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(test_file)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_powershell_test_env(),
             )
 
             self.assertEqual(res.returncode, 0, f"Lifecycle reliability test failed with stderr: {res.stderr}\nstdout: {res.stdout}")
@@ -1136,9 +1171,18 @@ if ($env:VIRTUAL_ENV -ne '{proj_a / ".venv"}') {{
     throw "Pop-Location to projA failed: $env:VIRTUAL_ENV"
 }}
 
-# --- 5. Unicode directory navigation ---
-Set-Location -LiteralPath '{unicode_proj}'
-$pOutUni = (prompt)
+# --- 5. Unicode directory navigation (including under cp437 OutputEncoding) ---
+$origOutEnc = [Console]::OutputEncoding
+try {{
+    [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(437)
+    Set-Location -LiteralPath '{unicode_proj}'
+    $pOutUni = (prompt)
+    if ([Console]::OutputEncoding.CodePage -ne 437) {{
+        throw "Hook did not restore OutputEncoding! Expected 437, got $([Console]::OutputEncoding.CodePage)"
+    }}
+}} finally {{
+    [Console]::OutputEncoding = $origOutEnc
+}}
 if ($env:VIRTUAL_ENV -ne '{unicode_proj / ".venv"}') {{
     throw "Navigation to Unicode project failed: $env:VIRTUAL_ENV"
 }}
@@ -1164,6 +1208,9 @@ Write-Output "ALL_POWERSHELL_STAGE_C_TESTS_PASSED"
                 [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(test_file)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_powershell_test_env(),
             )
 
             self.assertEqual(res.returncode, 0, f"Stage C test failed with stderr: {res.stderr}\nstdout: {res.stdout}")
@@ -1350,6 +1397,9 @@ Write-Output "ALL_POWERSHELL_PROMPT_PREFIX_TESTS_PASSED"
                 [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(test_file)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_powershell_test_env(),
             )
             self.assertEqual(res.returncode, 0, f"PS failed with stderr: {res.stderr}\nstdout: {res.stdout}")
             self.assertIn("ALL_POWERSHELL_PROMPT_PREFIX_TESTS_PASSED", res.stdout)

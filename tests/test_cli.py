@@ -1,7 +1,9 @@
 """Tests for envy CLI interface."""
 
 import io
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -112,6 +114,55 @@ class TestCLI(unittest.TestCase):
             self.assertIn("PROMPT_COMMAND", output)
             self.assertIn("ENVY_MANAGED_VENV", output)
             self.assertIn("bin/activate", output)
+
+    def test_cli_resolve_unicode_path_subprocess_without_utf8_env(self):
+        """Ensure CLI outputs Unicode paths and diagnostics safely without PYTHONUTF8."""
+        env = os.environ.copy()
+        env.pop("PYTHONUTF8", None)
+        env.pop("PYTHONIOENCODING", None)
+
+        src_dir = str(Path(__file__).resolve().parent.parent / "src")
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            valid_proj = root / "proj_ünicöde_🎉"
+            valid_scripts = valid_proj / ".venv" / ("Scripts" if sys.platform == "win32" else "bin")
+            valid_scripts.mkdir(parents=True)
+            (valid_scripts / ("Activate.ps1" if sys.platform == "win32" else "activate")).touch()
+            if sys.platform == "win32":
+                (valid_scripts / "python.exe").write_bytes(make_dummy_pe())
+            else:
+                (valid_scripts / "python").write_bytes(make_dummy_elf())
+
+            res = subprocess.run(
+                [sys.executable, "-m", "envy.cli", "resolve", str(valid_proj)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+            )
+            self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
+            self.assertEqual(res.stdout.strip(), str(valid_proj / ".venv"))
+
+            broken_proj = root / "broken_ünicöde_🎉"
+            broken_scripts = broken_proj / ".venv" / ("Scripts" if sys.platform == "win32" else "bin")
+            broken_scripts.mkdir(parents=True)
+            (broken_scripts / ("Activate.ps1" if sys.platform == "win32" else "activate")).touch()
+            (broken_scripts / ("python.exe" if sys.platform == "win32" else "python")).touch()
+
+            res_bad = subprocess.run(
+                [sys.executable, "-m", "envy.cli", "resolve", str(broken_proj)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+            )
+            self.assertEqual(res_bad.returncode, 1)
+            self.assertEqual(res_bad.stdout.strip(), "")
+            self.assertIn("envy: error:", res_bad.stderr)
+            self.assertIn("broken_ünicöde_🎉", res_bad.stderr)
 
 
 if __name__ == "__main__":

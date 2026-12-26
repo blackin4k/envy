@@ -39,8 +39,11 @@ $global:__envy_hooked = 1
 
 function global:__envy_bin {
     $prevEA = $ErrorActionPreference
+    $prevOutputEncoding = $null
     try {
         $ErrorActionPreference = 'Continue'
+        $prevOutputEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
         if (Get-Command envy -ErrorAction SilentlyContinue) {
             envy @args
         } elseif (Test-Path "__ENVY_BIN_PATH__") {
@@ -49,6 +52,9 @@ function global:__envy_bin {
             Write-Error "envy binary not found in PATH or at __ENVY_BIN_PATH__"
         }
     } finally {
+        if ($null -ne $prevOutputEncoding) {
+            [Console]::OutputEncoding = $prevOutputEncoding
+        }
         $ErrorActionPreference = $prevEA
     }
 }
@@ -65,7 +71,7 @@ function global:__envy_deactivate {
     param($Notifications = $null)
     if ($global:ENVY_MANAGED_VENV) {
         $deactivated = $false
-        if (Get-Command deactivate -ErrorAction SilentlyContinue) {
+        if (Get-Command deactivate -CommandType Function -ErrorAction SilentlyContinue) {
             try {
                 deactivate
                 $deactivated = $true
@@ -193,7 +199,7 @@ function global:__envy_hook {
                 $preVirtualEnv = $env:VIRTUAL_ENV
                 $preVirtualEnvPrompt = $env:VIRTUAL_ENV_PROMPT
                 $prePythonHome = $env:PYTHONHOME
-                $preDeactivate = if (Get-Command deactivate -ErrorAction SilentlyContinue) {
+                $preDeactivate = if (Get-Command deactivate -CommandType Function -ErrorAction SilentlyContinue) {
                     ${function:deactivate}
                 } else {
                     $null
@@ -227,7 +233,7 @@ function global:__envy_hook {
                     }
                 } else {
                     # Rollback on activation failure
-                    if (Get-Command deactivate -ErrorAction SilentlyContinue) {
+                    if (Get-Command deactivate -CommandType Function -ErrorAction SilentlyContinue) {
                         try { deactivate } catch { }
                     }
                     $env:PATH = $prePath

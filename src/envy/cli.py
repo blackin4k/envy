@@ -7,7 +7,19 @@ from envy.shells.bash import get_bash_hook
 from envy.shells.powershell import get_powershell_hook
 
 
+def _configure_stdio_utf8():
+    """Ensure stdout and stderr can emit Unicode paths on Windows."""
+    if sys.platform != "win32":
+        return
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main():
+    _configure_stdio_utf8()
+
     parser = argparse.ArgumentParser(
         prog="envy",
         description="Automatic Python environment management",
